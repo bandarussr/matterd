@@ -1,0 +1,18 @@
+[matter]
+name = "PC Wake-on-LAN"
+serial_number = "matterd-wol-001"   # unique per instance
+vendor_id = 0xFFF1                  # optional default (Matter test VID)
+product_id = 0x8000                 # optional default
+port = 5540                         # unique UDP port per instance (e.g. 5540, 5541)
+discriminator = 3840                # 0..=4095, unique per instance
+passcode = 20202021                 # 8-digit Matter setup PIN
+storage_path = "./data/wol"         # unique persistent state path per instance
+
+[mqtt]
+host = "127.0.0.1"                  # optional default
+port = 1883                         # optional default
+client_id = "matterd-wol"           # MUST be unique per broker client!
+base_topic = "matterd/wol"          # publishes to <base>/set, subscribes to <base>/state
+
+[device]
+type = "on_off"

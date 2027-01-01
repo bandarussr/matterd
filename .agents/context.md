@@ -14,60 +14,69 @@
 
 ## Project Goal
 
-Build a **modular Matter daemon (`matterd`) in Rust** using [`rs-matter`](https://github.com/project-chip/rs-matter) that runs as multiple independent **OpenRC** service instances on a **Raspberry Pi 3 running Alpine Linux**.
+Build a **pure, generic, modular Matter-to-MQTT daemon (`matterd`) in Rust** using [`rs-matter`](https://github.com/project-chip/rs-matter) that runs as multiple independent **OpenRC** service instances on a **Raspberry Pi 3 running Alpine Linux**.
 
-### Target Deployment (2 Instances of the Same Binary)
+### Finalized Architecture (Option 1: Generic `matterd` + Local MQTT)
 
-1. **Instance 1 — Nest SDM Thermostat Bridge (`matterd.nest`)**
-   - Connects to the Google Nest Smart Device Management (SDM) API.
-   - Exposes the thermostat as a Matter **Thermostat** (`0x0301`, Thermostat cluster `0x0201`) to rebroadcast it into **Apple Home**.
-2. **Instance 2 — Wake-on-LAN Switch (`matterd.wol`)**
-   - Exposes a Matter **On/Off Plug-in Unit** (`0x010A`, On/Off cluster `0x0006`) that sends Wake-on-LAN magic packets to wake the user's computer from away.
-   - Commissioned into **both Apple Home and Google Home** (Matter Multi-Admin).
+- **`matterd` knows zero vendor/device-specific logic** (no WoL code, no Nest SDM code). It only bridges standard Matter device types (`on_off`, `thermostat`, etc.) to a local **Mosquitto** MQTT broker on `127.0.0.1:1883`.
+- **Standalone Adapters (decided/built later, language-agnostic — Rust, Go, etc.):** Separate processes talk to `matterd` via MQTT topics (`<base>/set` and retained `<base>/state`).
+- **2 OpenRC Instances of the Same `matterd` Binary:**
+  1. **`matterd.nest`** — Matter **Thermostat** (`0x0301`, Thermostat cluster `0x0201`), paired with **Apple Home only** (avoids duplicating Nest inside Google Home).
+  2. **`matterd.wol`** — Matter **On/Off Plug-in Unit** (`0x010A`, On/Off cluster `0x0006`), paired with **both Apple Home and Google Home** (Matter Multi-Admin).
+
+### Planned `matterd` Repo Layout
+
+```text
+matterd/
+├── Cargo.toml
+├── .agents/context.md
+├── configs/                  # Example TOML configs (onoff.example.toml, thermostat.example.toml)
+├── openrc/                   # Alpine OpenRC multiplexed init script + conf.d example
+└── src/
+    ├── main.rs               # CLI (--config), logging, load config, dispatch by device type
+    ├── config.rs             # [matter], [mqtt], [device] serde config structs
+    ├── core/mod.rs           # Shared Matter stack: Endpoint 0, persistence, UDP, mDNS
+    ├── mqtt/mod.rs           # Async MQTT client wrapper (connect/reconnect, pub/sub)
+    └── devices/
+        ├── mod.rs
+        ├── on_off.rs         # Generic Matter On/Off Plug-in Unit <-> MQTT
+        └── thermostat.rs     # Generic Matter Thermostat <-> MQTT
+```
 
 ---
 
 ## Key Technical Notes & Gotchas
 
-- **Matter Device Type for WoL:** Use **On/Off Plug-in Unit (`0x010A`)** (or On/Off Light), **not** Generic Switch (`0x000F`) — Generic Switch is a stateless physical input button, not a controllable toggle.
-- **Multi-Instance Isolation (on one Pi 3):** Each running daemon instance must have its own:
+- **Matter Device Type for Switch/WoL:** Use **On/Off Plug-in Unit (`0x010A`)**, **not** Generic Switch (`0x000F`) (which is a stateless input button).
+- **Multi-Instance Isolation (on one Pi 3):** Each `matterd` instance needs its own:
   - Matter UDP port (e.g., `5540`, `5541`), advertised via mDNS.
-  - Persistent Matter storage path (fabric credentials/keys must survive restarts and never be shared between instances).
-  - Unique commissioning identity (discriminator, passcode, and unique serial number / unique ID in `BasicInformation`).
-  - Compatible mDNS setup so both instances advertise cleanly on the same host.
+  - Persistent Matter storage path (never shared, survives restarts).
+  - Unique commissioning identity (discriminator, passcode, unique serial number / unique ID in `BasicInformation`).
+  - Compatible mDNS coexistence on Alpine.
+- **MQTT Local Binding:** Bind Mosquitto to loopback **`127.0.0.1:1883`** (NOT `172.0.0.0/24` which is public IP space). Use separate `/set` (commands: `matterd` → adapter) and retained `/state` (updates: adapter → `matterd`) topics to avoid echo loops.
 - **Target Platform (Raspberry Pi 3 + Alpine Linux):**
-  - Uses `musl` libc (`aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf` — TBD via `uname -m`).
-  - Prefer pure-Rust dependencies where possible (e.g., `rustls`, pure-Rust crypto/mDNS) to keep static cross-compilation clean.
-  - Ensure IPv6 and mDNS (UDP 5353) work cleanly on Alpine.
-  - Use OpenRC **multiplexed services** (`/etc/init.d/matterd` symlinked to `matterd.wol` and `matterd.nest`, reading `/etc/conf.d/matterd.<instance>` or `/etc/matterd/<instance>.toml`) with `supervise-daemon` (daemon runs in foreground, isolated PID/log paths via `$RC_SVCNAME`).
+  - `musl` static binary (`aarch64-unknown-linux-musl` or `armv7-unknown-linux-musleabihf` — check `uname -m`).
+  - Prefer pure-Rust crates (no OpenSSL/C deps) for painless static cross-compilation.
+  - OpenRC multiplexed service (`/etc/init.d/matterd` symlinked to `matterd.wol`, `matterd.nest`) using `supervise-daemon` (foreground process, `$RC_SVCNAME`-isolated PID/log paths, `after mosquitto`).
 
 ---
 
 ## Roadmap
 
-- [ ] **Step 1 — Explore `rs-matter` & Design Modular Architecture** *(Current Step)*
-- [ ] **Step 2 — Minimal Daemon Skeleton + Persistence** (CLI/config loader, logging, persistent Matter KV storage)
-- [ ] **Step 3 — First Module: Wake-on-LAN Device** (Matter On/Off endpoint + WoL sender + Apple Home & Google Home Multi-Admin commissioning)
-- [ ] **Step 4 — Cross-Compile & Deploy on Pi 3 + Alpine + OpenRC** (static `musl` binary, mDNS/IPv6 check, OpenRC multiplexed `supervise-daemon` service)
-- [ ] **Step 5 — Second Module: Nest SDM Thermostat** (Google Device Access / OAuth2 + SDM API + Matter Thermostat cluster + running both instances side by side)
+- [x] **Step 1 — Architecture & `rs-matter` Mental Model** (Decided: generic `matterd` + local MQTT on `127.0.0.1:1883`; adapters deferred until `matterd` works)
+- [ ] **Step 2 — Daemon Skeleton: Config, CLI, Logging & MQTT Contract** *(Current Step)*
+- [ ] **Step 3 — Core Matter Runner + First Device Type (`on_off` ↔ MQTT)** (Test end-to-end with `mosquitto_pub`/`mosquitto_sub` + Apple Home & Google Home Multi-Admin)
+- [ ] **Step 4 — Cross-Compile & Deploy on Pi 3 + Alpine + OpenRC** (Static `musl` binary, Mosquitto + IPv6/mDNS check, multiplexed `supervise-daemon` service)
+- [ ] **Step 5 — Second Device Type (`thermostat` ↔ MQTT)** (Implement Matter Thermostat cluster + test via `mosquitto_pub`/`mosquitto_sub` + Apple Home)
+- [ ] **Step 6 — Build Standalone Adapters** (WoL adapter + Nest SDM adapter in Rust or Go)
 
 ---
 
-## Current Status & Open Decisions (Step 1)
+## Current Status (Step 2)
 
-**Status:** Project initialized (`Cargo.toml` with Rust edition 2024, no dependencies yet). User is starting Step 1 research.
+**Status:** Project initialized (`Cargo.toml` with Rust edition 2024, no dependencies yet). Architecture locked in as generic Matter-to-MQTT daemon.
 
-**Step 1 Tasks for User:**
-1. Review `project-chip/rs-matter` (especially `examples/src/bin/onoff_light.rs` and `docs.rs/rs-matter`) to understand:
-   - Transport/stack startup, UDP socket, and mDNS backend options
-   - Endpoint/cluster declarations and custom cluster handlers
-   - Persistent storage (`Persist` / `FilePersist`)
-   - Async runtime and feature flags on Linux
-2. Check Pi 3 architecture with `uname -m`.
-3. Decide initial architecture details:
-   - Config file structure (e.g., TOML with `[matter]` + tagged `[device]` section)
-   - WoL switch state behavior (momentary auto-reset to Off vs. polling/probing PC state)
-   - Async runtime choice (e.g., `tokio` vs `async-io`/`smol`/`embassy`)
-
-**Recorded Decisions:**
-- *(None finalized yet — update this section as decisions are made.)*
+**Next Up (Step 2 Tasks for User):**
+1. Choose initial dependencies (CLI parser, config/TOML + serde, logging/tracing, async runtime, pure-Rust MQTT client).
+2. Design the TOML config schema (`[matter]`, `[mqtt]`, `[device]`) and MQTT topic/JSON schema (`/set` vs retained `/state`).
+3. Implement `src/config.rs` and `src/main.rs` so `matterd --config configs/onoff.example.toml` parses, validates, and logs the loaded config cleanly.
