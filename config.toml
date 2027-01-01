@@ -15,4 +15,4 @@ client_id = "matterd-wol"           # MUST be unique per broker client!
 base_topic = "matterd/wol"          # publishes to <base>/set, subscribes to <base>/state
 
 [device]
-type = "on_off"
+type = "on_off_switch"

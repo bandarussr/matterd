@@ -36,8 +36,10 @@ fn main() -> Result<()> {
         .init();
     tracing::info!("Initialized logger.");
 
-    // call config
-    config::Config::load(&cli.config)?;
+    // Parse config.
+    let config = config::Config::load(&cli.config)?;
+    tracing::info!("Loaded config.");
+    tracing::debug!(?config);
 
     Ok(())
 }
